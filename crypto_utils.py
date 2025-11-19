@@ -4,6 +4,7 @@ import json
 import os
 import base64
 import time
+import hashlib # For block hashing
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.backends import default_backend
@@ -11,8 +12,12 @@ from cryptography.hazmat.backends import default_backend
 # --- Global Constants ---
 CONFIG_FILE = 'config.json'
 LEDGER_FILE = 'ledger.json'
+# Transactions waiting to be included in a block
+PENDING_TX_FILE = 'pending_tx.json'
 
-# --- Key and Address Management ---
+# --- Key and Address Management (No Change) ---
+# ... (Keep generate_keypair, load_keys_from_config, sign_transaction, 
+# verify_transaction, get_tx_hash from the previous version) ...
 
 def generate_keypair():
     """Generates a new RSA private/public key pair."""
@@ -74,8 +79,6 @@ def load_keys_from_config():
         'PUBLIC_KEY_PEM': public_key_pem
     }
 
-# --- Transaction Signing and Verification ---
-
 def sign_transaction(private_key, transaction_data):
     """Signs a transaction hash with the private key."""
     # Use a copy of the data without signature or timestamp for canonical signing
@@ -96,7 +99,7 @@ def sign_transaction(private_key, transaction_data):
 def verify_transaction(tx):
     """Verifies a single transaction's signature using the sender's public key."""
     if tx['sender'] == 'GENESIS':
-        return True # Genesis is implicitly valid
+        return True
 
     try:
         public_key = serialization.load_pem_public_key(
@@ -126,35 +129,65 @@ def verify_transaction(tx):
 def get_tx_hash(tx):
     """Generates a simple unique ID (hash) for a transaction."""
     tx_copy = tx.copy()
-    # Remove mutable elements and signature for consistent hash
     tx_copy.pop('signature', None) 
     tx_copy.pop('timestamp', None) 
     
     data_bytes = json.dumps(tx_copy, sort_keys=True).encode('utf-8')
     hasher = hashes.Hash(hashes.SHA256(), backend=default_backend())
     hasher.update(data_bytes)
-    return base64.b64encode(hasher.finalize()).decode('utf-8')[:16] # 16 chars long ID
+    return base64.b64encode(hasher.finalize()).decode('utf-8')[:16]
 
-# --- Ledger Management ---
+# --- Block Hashing ---
+
+def calculate_block_hash(block):
+    """Creates a SHA256 hash for a block."""
+    # Create a canonical representation of the block (excluding its hash)
+    block_copy = block.copy()
+    block_copy.pop('hash', None) 
+    
+    block_string = json.dumps(block_copy, sort_keys=True).encode('utf-8')
+    return hashlib.sha256(block_string).hexdigest()
+
+# --- Ledger and Pending TX Management (Modified) ---
 
 def load_ledger():
-    """Loads the transaction ledger."""
+    """Loads the blockchain (list of blocks)."""
     if not os.path.exists(LEDGER_FILE):
         return []
     with open(LEDGER_FILE, 'r') as f:
         return json.load(f)
 
 def save_ledger(ledger):
-    """Saves the transaction ledger."""
+    """Saves the blockchain."""
     with open(LEDGER_FILE, 'w') as f:
         json.dump(ledger, f, indent=4)
 
+def load_pending_tx():
+    """Loads transactions waiting to be mined."""
+    if not os.path.exists(PENDING_TX_FILE):
+        return []
+    with open(PENDING_TX_FILE, 'r') as f:
+        return json.load(f)
+
+def save_pending_tx(pending_tx):
+    """Saves transactions waiting to be mined."""
+    with open(PENDING_TX_FILE, 'w') as f:
+        json.dump(pending_tx, f, indent=4)
+
+def get_all_transactions(ledger):
+    """Flattens the block list into a single transaction list."""
+    all_txs = []
+    for block in ledger:
+        all_txs.extend(block.get('transactions', []))
+    return all_txs
+
 def calculate_balance(address, ledger):
-    """Calculates the balance for a given address based on verified transactions."""
+    """Calculates the balance based on all verified transactions in all blocks."""
     balance = 0
-    for tx in ledger:
+    all_txs = get_all_transactions(ledger)
+    for tx in all_txs:
         if not verify_transaction(tx):
-            continue # Only count verified transactions
+            continue 
             
         if tx['sender'] == address:
             balance -= tx['amount']

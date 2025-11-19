@@ -1,5 +1,5 @@
 {
-    "private_key": "5HueCGbSSXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-    "public_key": "03abc123ffXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-    "address": "bc1qamgjuxaywqls56h7rg7afga3m6rgqwfkew688k" ### ToDo: REMOVE BEFORE COMMIT!
+    "private_key": {PRIV_KEY},
+    "public_key": {PUB_KEY},
+    "address": {WALLET_ADDRESS}
 }

@@ -3,20 +3,24 @@
 import click
 import os
 import time
+import json
+import uuid # For file naming
 from crypto_utils import (
     generate_keypair, load_keys_from_config, load_ledger, save_ledger, 
-    calculate_balance, sign_transaction, verify_transaction, get_tx_hash
+    calculate_balance, sign_transaction, get_all_transactions, verify_transaction, 
+    get_tx_hash, load_pending_tx, save_pending_tx, calculate_block_hash
 )
 
 # --- Global Settings ---
 CONFIG_FILE = 'config.json'
 COIN_NAME = "EduCoin"
 GENESIS_MINT_AMOUNT = 100
+MINER_REWARD = 10 # Reward for creating a block
 
-# --- Context Helper ---
-
+# --- Context Helper (No Change) ---
 def get_keys_and_context(ctx):
     """Loads keys and handles errors, storing results in context."""
+    # ... (Keep existing implementation) ...
     try:
         keys = load_keys_from_config()
         ctx.obj.update(keys)
@@ -27,6 +31,7 @@ def get_keys_and_context(ctx):
         click.echo(click.style(f"Error loading keys: {e}", fg='red'))
         raise click.Abort()
 
+
 # --- Click CLI Commands ---
 
 @click.group()
@@ -36,7 +41,10 @@ def cli(ctx):
     ctx.ensure_object(dict)
     click.echo(f"✨ Welcome to the **{COIN_NAME}** Wallet CLI ✨")
 
+# --- Key Management ---
+
 @cli.command()
+# ... (Keep generate_config command) ...
 def generate_config():
     """Generates a new key pair and saves them to the configuration file."""
     if os.path.exists(CONFIG_FILE):
@@ -59,6 +67,43 @@ def generate_config():
     click.echo(f"Your new **{COIN_NAME}** Address: **{address}**")
     
 
+[Image of cryptographic key pair (private and public key) graphic]
+
+
+@cli.command(name='export-key')
+@click.option('--private', is_flag=True, help='Export the private key (USE WITH CAUTION).')
+@click.pass_context
+def export_key(ctx, private):
+    """Exports the public or private key to a file."""
+    get_keys_and_context(ctx)
+    address = ctx.obj['ADDRESS']
+    
+    if private:
+        click.echo(click.style("⚠️ WARNING: You are about to export your PRIVATE KEY. Anyone with this file can spend your coins!", fg='red'))
+        if not click.confirm("Do you really want to export the private key?", default=False):
+            click.echo("Private key export aborted.")
+            return
+
+        key_data = ctx.obj['PRIVATE_KEY'].private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption()
+        ).decode('utf-8')
+        filename = f"{address}_private.pem"
+        key_type = "Private"
+    else:
+        key_data = ctx.obj['PUBLIC_KEY_PEM']
+        filename = f"{address}_public.pem"
+        key_type = "Public"
+
+    with open(filename, 'w') as f:
+        f.write(key_data)
+
+    click.echo(click.style(f"\n✅ {key_type} key successfully exported to **{filename}**.", fg='green'))
+    
+
+# --- Transaction Management ---
+
 @cli.command()
 @click.pass_context
 def balance(ctx):
@@ -67,10 +112,10 @@ def balance(ctx):
     address = ctx.obj['ADDRESS']
     ledger = load_ledger()
     
-    # Initial Coin Minting (Simulated)
-    if address not in [tx['recipient'] for tx in ledger]:
-        click.echo(click.style(f"No initial balance found. Minting {GENESIS_MINT_AMOUNT} {COIN_NAME}...", fg='yellow'))
-        initial_tx = {
+    # Initial Coin Minting (Simulated) - Put into the first block
+    if not ledger:
+        click.echo(click.style(f"Blockchain empty. Creating Genesis Block with initial {GENESIS_MINT_AMOUNT} {COIN_NAME}...", fg='yellow'))
+        genesis_tx = {
             'sender': 'GENESIS',
             'recipient': address,
             'amount': GENESIS_MINT_AMOUNT,
@@ -78,7 +123,15 @@ def balance(ctx):
             'signature': 'UNSIGHED_GENESIS',
             'sender_pub_key': 'GENESIS_KEY'
         }
-        ledger.append(initial_tx)
+        genesis_block = {
+            'index': 0,
+            'timestamp': time.time(),
+            'transactions': [genesis_tx],
+            'previous_hash': '0',
+            'nonce': 0 # Simple non-PoW nonce
+        }
+        genesis_block['hash'] = calculate_block_hash(genesis_block)
+        ledger.append(genesis_block)
         save_ledger(ledger)
         
     final_balance = calculate_balance(address, ledger)
@@ -91,7 +144,7 @@ def balance(ctx):
 @click.option('--amount', prompt='Amount to send', type=float, help='The amount of coin to transfer.')
 @click.pass_context
 def transfer(ctx, recipient, amount):
-    """Transfers coin from the current wallet to a recipient."""
+    """Creates a transaction and adds it to the pending pool."""
     get_keys_and_context(ctx)
     
     if amount <= 0:
@@ -103,7 +156,10 @@ def transfer(ctx, recipient, amount):
     public_key_pem = ctx.obj['PUBLIC_KEY_PEM']
 
     ledger = load_ledger()
-    current_balance = calculate_balance(sender_address, ledger)
+    pending_tx = load_pending_tx()
+    # Check balance against confirmed and pending transactions
+    all_txs = get_all_transactions(ledger) + pending_tx
+    current_balance = calculate_balance(sender_address, [{'transactions': all_txs}])
 
     if current_balance < amount:
         click.echo(click.style(f"Error: Insufficient balance. Available: {current_balance:.2f}", fg='red'))
@@ -124,19 +180,67 @@ def transfer(ctx, recipient, amount):
     transaction_data['signature'] = signature
     transaction_data['timestamp'] = time.time()
     
-    # 4. Validate and Add to the ledger
-    if not verify_transaction(transaction_data):
-        click.echo(click.style("Transfer failed: Signature verification failed internally.", fg='red'))
+    # 4. Add to the pending pool
+    pending_tx.append(transaction_data)
+    save_pending_tx(pending_tx)
+    
+    click.echo(click.style("\n✅ Transfer created successfully!", fg='green'))
+    click.echo(f"Transaction sent to the **pending pool**. Run `mine` to confirm it.")
+    
+
+# --- NEW BLOCK MINING FUNCTION ---
+
+@cli.command(name='mine')
+@click.pass_context
+def mine_block(ctx):
+    """Simulates mining: packages pending transactions into a new block."""
+    get_keys_and_context(ctx)
+    miner_address = ctx.obj['ADDRESS']
+    ledger = load_ledger()
+    pending_tx = load_pending_tx()
+
+    if not pending_tx:
+        click.echo(click.style("No pending transactions to mine.", fg='yellow'))
         return
 
-    ledger.append(transaction_data)
-    save_ledger(ledger)
+    last_block = ledger[-1] if ledger else None
     
-    click.echo(click.style("\n✅ Transfer successful!", fg='green'))
-    click.echo(f"Sent **{amount:.2f} {COIN_NAME}** to **{recipient}**")
+    # 1. Create the **Coinbase (Reward) Transaction**
+    # This transaction pays the miner the block reward.
+    reward_tx = {
+        'sender': 'MINING_REWARD',
+        'recipient': miner_address,
+        'amount': MINER_REWARD,
+        'timestamp': time.time(),
+        'signature': 'COINBASE_UNSIGNED',
+        'sender_pub_key': 'COINBASE_KEY'
+    }
+
+    # 2. Create the new block
+    new_block = {
+        'index': (last_block['index'] + 1) if last_block else 1,
+        'timestamp': time.time(),
+        'transactions': [reward_tx] + pending_tx, # Reward TX is always first
+        'previous_hash': last_block['hash'] if last_block else '0',
+        'nonce': str(uuid.uuid4())[:8] # Simple placeholder for Proof-of-Work
+    }
+
+    # 3. Calculate and set the block hash
+    new_block['hash'] = calculate_block_hash(new_block)
+
+    # 4. Add block to the chain and clear pending transactions
+    ledger.append(new_block)
+    save_ledger(ledger)
+    save_pending_tx([]) # Clear the pool
+    
+    click.echo(click.style("\n⛏️ Block Mined Successfully! ⛏️", fg='blue'))
+    click.echo(f"Block Index: **{new_block['index']}**")
+    click.echo(f"Block Hash: **{new_block['hash'][:16]}...**")
+    click.echo(f"Transactions Confirmed: **{len(pending_tx)}**")
+    click.echo(f"Mining Reward: **{MINER_REWARD:.2f} {COIN_NAME}** added to your balance.")
     
 
-# --- NEW FUNCTIONS ---
+# --- History and Verification (Updated to handle blocks) ---
 
 @cli.command(name='history')
 @click.pass_context
@@ -145,8 +249,9 @@ def show_tx_history(ctx):
     get_keys_and_context(ctx)
     address = ctx.obj['ADDRESS']
     ledger = load_ledger()
+    all_txs = get_all_transactions(ledger)
     
-    user_txs = [tx for tx in ledger if tx['sender'] == address or tx['recipient'] == address]
+    user_txs = [tx for tx in all_txs if tx['sender'] == address or tx['recipient'] == address]
     
     if not user_txs:
         click.echo("No transaction history found for this address.")
@@ -160,12 +265,14 @@ def show_tx_history(ctx):
         ts = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(tx['timestamp']))
         status = click.style("VALID", fg='green') if verify_transaction(tx) else click.style("INVALID", fg='red')
         
+        # Find which block the transaction belongs to for context
+        block_index = next((block['index'] for block in ledger if tx in block['transactions']), '?')
+        
         if tx['sender'] == address:
-            # Outgoing transaction
-            click.echo(f"[{ts}] **{tx_hash}** (OUT) -> {tx['recipient'][:10]}... | Amount: -{tx['amount']:.2f} {COIN_NAME} | Status: {status}")
+            click.echo(f"[{ts}] **{tx_hash}** (OUT, B#{block_index}) -> {tx['recipient'][:10]}... | Amount: -{tx['amount']:.2f} {COIN_NAME} | Status: {status}")
         else:
-            # Incoming transaction
-            click.echo(f"[{ts}] **{tx_hash}** (IN)  <- {tx['sender'][:10]}... | Amount: +{tx['amount']:.2f} {COIN_NAME} | Status: {status}")
+            tx_type = "MINED" if tx['sender'] == 'MINING_REWARD' else "IN"
+            click.echo(f"[{ts}] **{tx_hash}** ({tx_type}, B#{block_index}) <- {tx['sender'][:10]}... | Amount: +{tx['amount']:.2f} {COIN_NAME} | Status: {status}")
     click.echo("---")
 
 
@@ -174,20 +281,21 @@ def show_tx_history(ctx):
 def verify_tx_hash(tx_id):
     """Verifies a single transaction by its hash (ID)."""
     ledger = load_ledger()
+    all_txs = get_all_transactions(ledger)
     
     # Find the transaction by its simplified hash ID
-    target_tx = None
-    for tx in ledger:
-        if get_tx_hash(tx) == tx_id:
-            target_tx = tx
-            break
+    target_tx = next((tx for tx in all_txs if get_tx_hash(tx) == tx_id), None)
             
     if not target_tx:
         click.echo(click.style(f"Error: Transaction with ID '{tx_id}' not found in the ledger.", fg='red'))
         return
 
+    # Find the block for display
+    block_index = next((block['index'] for block in ledger if target_tx in block['transactions']), '?')
+
     # Display basic details
     click.echo(f"\n--- Transaction Details (ID: **{tx_id}**) ---")
+    click.echo(f"Block Index: **{block_index}**")
     click.echo(f"Sender: {target_tx['sender']}")
     click.echo(f"Recipient: {target_tx['recipient']}")
     click.echo(f"Amount: {target_tx['amount']:.2f} {COIN_NAME}")
@@ -197,9 +305,9 @@ def verify_tx_hash(tx_id):
     is_valid = verify_transaction(target_tx)
     
     if is_valid:
-        click.echo(click.style("\n✅ Transaction Signature Status: **VALID** (Signed correctly by sender's private key)", fg='green'))
+        click.echo(click.style("\n✅ Transaction Signature Status: **VALID**", fg='green'))
     else:
-        click.echo(click.style("\n❌ Transaction Signature Status: **INVALID** (Signature does not match transaction data/public key)", fg='red'))
+        click.echo(click.style("\n❌ Transaction Signature Status: **INVALID**", fg='red'))
 
 if __name__ == '__main__':
     cli(obj={})
