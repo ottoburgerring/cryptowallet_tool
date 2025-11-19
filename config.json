@@ -1,5 +1,5 @@
 {
-    "private_key": "YOUR_BASE64_PRIVATE_KEY",
-    "public_key": "YOUR_BASE64_PUBLIC_KEY",
-    "address": "YOUR_WALLET_ADDRESS"
+    "private_key": "5HueCGbSSXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+    "public_key": "03abc123ffXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+    "address": "bc1qamgjuxaywqls56h7rg7afga3m6rgqwfkew688k" ### ToDo: REMOVE BEFORE COMMIT!
 }
