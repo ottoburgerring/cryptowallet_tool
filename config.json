@@ -1,0 +1,5 @@
+{
+    "private_key": "YOUR_BASE64_PRIVATE_KEY",
+    "public_key": "YOUR_BASE64_PUBLIC_KEY",
+    "address": "YOUR_WALLET_ADDRESS"
+}
